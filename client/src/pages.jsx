@@ -1484,7 +1484,7 @@ export function Checkout() {
           },
         },
       });
-      clear();
+      if (f.paymentMethod !== PAY_BANK_TRANSFER) clear();
       nav("/track/" + o._id);
     } catch (err) {
       setN({ type: "err", text: err.message });
@@ -1596,7 +1596,10 @@ export function Checkout() {
 
 export function Track() {
   const { id } = useParams();
+  const nav = useNavigate();
+  const { clear } = useApp();
   const [o, setO] = useState(null);
+  const [secondsLeft, setSecondsLeft] = useState(null);
   useEffect(() => {
     const get = () =>
       api("/orders/" + id)
@@ -1606,6 +1609,22 @@ export function Track() {
     const t = setInterval(get, 15000);
     return () => clearInterval(t);
   }, [id]);
+  useEffect(() => {
+    if (
+      o?.paymentMethod !== PAY_BANK_TRANSFER ||
+      !o.createdAt
+    )
+      return;
+    const expiresAt = new Date(o.createdAt).getTime() + 10 * 60 * 1000;
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining === 0) nav("/checkout", { replace: true });
+    };
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [o?.createdAt, o?.paymentMethod, nav]);
   if (!o)
     return (
       <section className="page">
@@ -1617,6 +1636,13 @@ export function Track() {
   const msg = encodeURIComponent(
     `Hello Winnie's Kitchen, when will my order ${o._id.slice(-6)} be ready?`,
   );
+  const receiptMsg = encodeURIComponent(
+    `Hello Winnie's Kitchen, I have paid for order ${o._id.slice(-6).toUpperCase()} (${naira(o.total)}) by bank transfer. I have attached my payment receipt. Please confirm the payment.`,
+  );
+  const paymentCountdown =
+    secondsLeft === null
+      ? null
+      : `${String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:${String(secondsLeft % 60).padStart(2, "0")}`;
   return (
     <section className="page narrow">
       <h1>Order #{o._id.slice(-6).toUpperCase()}</h1>
@@ -1650,7 +1676,26 @@ export function Track() {
         {scheduledDelivery && <p className="muted">{scheduledDelivery}</p>}
       </div>
       {o.paymentMethod === PAY_BANK_TRANSFER && bankTransferAvailable && (
-        <PaymentInstructions openByDefault />
+        <>
+          {paymentCountdown !== null && (
+            <p className="notice">
+              Complete your bank transfer within{" "}
+              <strong>{paymentCountdown}</strong>.
+            </p>
+          )}
+          <PaymentInstructions openByDefault />
+          <p>
+            After transferring, confirm your payment and send your receipt to
+            us on WhatsApp.
+          </p>
+          <a
+            className="btn"
+            href={`https://wa.me/${WHATSAPP}?text=${receiptMsg}`}
+            onClick={clear}
+          >
+            I have made payment — send receipt on WhatsApp
+          </a>
+        </>
       )}
       <p>Want to know when your food will be ready?</p>
       <div className="row">
