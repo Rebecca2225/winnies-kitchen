@@ -2,6 +2,7 @@
   "name": "winnies-kitchen-server",
   "type": "module",
   "scripts": {
+    "build": "node --check index.js",
     "dev": "node --watch index.js",
     "start": "node index.js",
     "seed": "node index.js --seed"
