@@ -225,7 +225,7 @@ app.get(
     }
     let dishes = await Dish.find().sort("category name");
     if (!dishes.length) {
-      await Dish.insertMany(dishesSeed);
+      await ensureDishSeeds();
       dishes = await Dish.find().sort("category name");
     }
     res.json(
@@ -937,6 +937,36 @@ const dishesSeed = [
   image: PINTEREST_IMAGES[name] || IMAGES[name],
 }));
 
+const upsertDish = async (dish, update = { $setOnInsert: dish }) => {
+  try {
+    await Dish.updateOne({ name: dish.name }, update, { upsert: true });
+  } catch (error) {
+    if (error.code !== 11000 || !error.keyPattern?.name) throw error;
+  }
+};
+const ensureDishSeeds = async () => {
+  for (const dish of dishesSeed) {
+    await upsertDish(dish);
+  }
+};
+const removeDuplicateDishes = async () => {
+  const duplicates = await Dish.aggregate([
+    { $match: { name: { $type: "string" } } },
+    { $sort: { _id: 1 } },
+    {
+      $group: {
+        _id: "$name",
+        ids: { $push: "$_id" },
+        count: { $sum: 1 },
+      },
+    },
+    { $match: { count: { $gt: 1 } } },
+  ]);
+  for (const duplicate of duplicates) {
+    await Dish.deleteMany({ _id: { $in: duplicate.ids.slice(1) } });
+  }
+};
+
 try {
   await connectDatabase();
 } catch (error) {
@@ -944,15 +974,35 @@ try {
 }
 
 if (databaseConnected) {
-  await Dish.updateMany(
-    { name: "Pounded Yam" },
+  await removeDuplicateDishes();
+  await Dish.collection.createIndex(
+    { name: 1 },
     {
-      $set: { name: "Wheat Swallow", description: "Soft wheat flour swallow." },
+      name: "unique_dish_name",
+      unique: true,
+      partialFilterExpression: { name: { $type: "string" } },
     },
   );
+  const poundedYam = await Dish.findOne({ name: "Pounded Yam" });
+  if (poundedYam) {
+    const wheatSwallow = await Dish.exists({ name: "Wheat Swallow" });
+    if (wheatSwallow) {
+      await Dish.deleteMany({ name: "Pounded Yam" });
+    } else {
+      await Dish.updateOne(
+        { _id: poundedYam._id },
+        {
+          $set: {
+            name: "Wheat Swallow",
+            description: "Soft wheat flour swallow.",
+          },
+        },
+      );
+    }
+  }
   const menuCount = await Dish.countDocuments();
   if (!menuCount) {
-    await Dish.insertMany(dishesSeed);
+    await ensureDishSeeds();
     console.log("Menu automatically seeded");
   }
   for (const dish of dishesSeed.filter(({ name }) =>
@@ -978,11 +1028,7 @@ if (databaseConnected) {
       "Yogurt",
     ].includes(name),
   )) {
-    await Dish.updateOne(
-      { name: dish.name },
-      { $setOnInsert: dish },
-      { upsert: true },
-    );
+    await upsertDish(dish);
   }
   for (const dish of dishesSeed) {
     if (dish.image) {
