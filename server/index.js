@@ -95,8 +95,67 @@ const Review = model(
 );
 
 const app = express();
-app.use(cors({ origin: process.env.CLIENT_URL || "*" }));
+const clientOrigins = (process.env.CLIENT_URL || "*")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+const allowedClientOrigins = clientOrigins.length ? clientOrigins : ["*"];
+const corsOrigin = allowedClientOrigins.includes("*")
+  ? "*"
+  : (origin, callback) =>
+      callback(null, !origin || allowedClientOrigins.includes(origin));
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
+let databaseConnected = false;
+let databaseConnectionPromise;
+mongoose.connection.on("connected", () => {
+  databaseConnected = true;
+});
+mongoose.connection.on("disconnected", () => {
+  databaseConnected = false;
+});
+const connectDatabase = () => {
+  if (mongoose.connection.readyState === 1) {
+    databaseConnected = true;
+    return Promise.resolve();
+  }
+  if (!process.env.MONGO_URI) {
+    return Promise.reject(new Error("MONGO_URI is not configured"));
+  }
+  if (!databaseConnectionPromise) {
+    databaseConnectionPromise = mongoose
+      .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 10000 })
+      .then(() => {
+        databaseConnected = true;
+        console.log("MongoDB connected");
+      })
+      .catch((error) => {
+        databaseConnected = false;
+        throw error;
+      })
+      .finally(() => {
+        databaseConnectionPromise = undefined;
+      });
+  }
+  return databaseConnectionPromise;
+};
+const requireDatabase = (_req, res, next) => {
+  connectDatabase()
+    .then(() => next())
+    .catch((error) => {
+      console.error("MongoDB unavailable:", error.message);
+      res
+        .status(503)
+        .json({ error: "Database unavailable. Check backend configuration." });
+    });
+};
+app.get("/api/health", (_req, res) => {
+  const connected = mongoose.connection.readyState === 1;
+  res.status(connected ? 200 : 503).json({
+    status: connected ? "ok" : "unavailable",
+    database: connected ? "connected" : "disconnected",
+  });
+});
 const wrap = (fn) => (req, res) =>
   fn(req, res).catch((e) => res.status(400).json({ error: e.message }));
 const sign = (u) =>
@@ -126,6 +185,7 @@ const admin = (req, res, next) =>
 
 app.post(
   "/api/auth/register",
+  requireDatabase,
   wrap(async (req, res) => {
     const { name, email, password } = req.body;
     if (!name || !email || !password || password.length < 6)
@@ -140,6 +200,7 @@ app.post(
 );
 app.post(
   "/api/auth/login",
+  requireDatabase,
   wrap(async (req, res) => {
     const user = await User.findOne({ email: req.body.email });
     if (
@@ -179,12 +240,14 @@ app.get(
 );
 app.post(
   "/api/dishes",
+  requireDatabase,
   auth,
   admin,
   wrap(async (req, res) => res.json(await Dish.create(req.body))),
 );
 app.put(
   "/api/dishes/:id",
+  requireDatabase,
   auth,
   admin,
   wrap(async (req, res) =>
@@ -195,6 +258,7 @@ app.put(
 );
 app.delete(
   "/api/dishes/:id",
+  requireDatabase,
   auth,
   admin,
   wrap(async (req, res) =>
@@ -291,6 +355,7 @@ app.post(
 );
 app.get(
   "/api/orders/mine",
+  requireDatabase,
   auth,
   wrap(async (req, res) =>
     res.json(await Order.find({ user: req.user.id }).sort("-createdAt")),
@@ -298,16 +363,19 @@ app.get(
 );
 app.get(
   "/api/orders/:id",
+  requireDatabase,
   wrap(async (req, res) => res.json(await Order.findById(req.params.id))),
 );
 app.get(
   "/api/admin/orders",
+  requireDatabase,
   auth,
   admin,
   wrap(async (_req, res) => res.json(await Order.find().sort("-createdAt"))),
 );
 app.patch(
   "/api/orders/:id",
+  requireDatabase,
   auth,
   admin,
   wrap(async (req, res) => {
@@ -325,6 +393,7 @@ app.patch(
 
 app.post(
   "/api/messages",
+  requireDatabase,
   wrap(async (req, res) => {
     if (!req.body.name || !req.body.message)
       throw new Error("Add your name and message");
@@ -333,12 +402,14 @@ app.post(
 );
 app.get(
   "/api/messages",
+  requireDatabase,
   auth,
   admin,
   wrap(async (_req, res) => res.json(await Message.find().sort("-createdAt"))),
 );
 app.get(
   "/api/reviews",
+  requireDatabase,
   wrap(async (_req, res) =>
     res.json(
       await Review.find({ approved: true }).sort("-createdAt").limit(12),
@@ -347,6 +418,7 @@ app.get(
 );
 app.post(
   "/api/reviews",
+  requireDatabase,
   wrap(async (req, res) => {
     const { name, rating, comment } = req.body;
     if (!name || !comment || !(rating >= 1 && rating <= 5))
@@ -865,11 +937,8 @@ const dishesSeed = [
   image: PINTEREST_IMAGES[name] || IMAGES[name],
 }));
 
-let databaseConnected = false;
 try {
-  await mongoose.connect(process.env.MONGO_URI);
-  databaseConnected = true;
-  console.log("MongoDB connected");
+  await connectDatabase();
 } catch (error) {
   console.error("MongoDB unavailable:", error.message);
 }
